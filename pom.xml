@@ -41,6 +41,7 @@
 		<gson.version>2.13.1</gson.version>
 		<coremidi4j.version>1.6</coremidi4j.version>
 		<jmh.version>1.37</jmh.version>
+		<undertow.version>2.4.4.Final</undertow.version>
 
 		<maven-assembly-plugin.version>3.6.0</maven-assembly-plugin.version>
 		<exec-maven-plugin.version>3.1.1</exec-maven-plugin.version>
@@ -93,12 +94,7 @@
 		<dependency>
 			<groupId>io.undertow</groupId>
 			<artifactId>undertow-core</artifactId>
-			<version>2.3.10.Final</version>
-		</dependency>
-		<dependency>
-			<groupId>io.undertow</groupId>
-			<artifactId>undertow-websockets-jsr</artifactId>
-			<version>2.3.10.Final</version>
+			<version>${undertow.version}</version>
 		</dependency>
 	</dependencies>
 
