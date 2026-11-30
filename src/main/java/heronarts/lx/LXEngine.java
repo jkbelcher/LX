@@ -98,7 +98,7 @@ public class LXEngine extends LXComponent implements LXOscComponent, LXModulatio
 
   public final LXEngineUtilities utilities = new LXEngineUtilities();
 
-  public final LXLoopTask websocket;
+  public final LXWebEngine websocket;
 
   private Dispatch inputDispatch = null;
 
@@ -446,12 +446,12 @@ public class LXEngine extends LXComponent implements LXOscComponent, LXModulatio
     LX.initProfiler.log("Engine: Osc");
 
     // Websocket engine (optional, from LXWeb)
-    LXLoopTask websocket = null;
+    LXWebEngine websocket = null;
     try {
       Class<?> cls = Class.forName("heronarts.lx.websocket.LXWebsocketEngine");
       java.lang.reflect.Constructor<?> constructor = cls.getConstructor(LX.class, LXMixerEngine.class);
-      websocket = (LXLoopTask) constructor.newInstance(lx, this.mixer);
-      addChild("websocket", (LXComponent) websocket);
+      websocket = (LXWebEngine) constructor.newInstance(lx, this.mixer);
+      addChild("websocket", websocket);
       LX.initProfiler.log("Engine: Websocket");
     } catch (ClassNotFoundException x) {
       LX.log("LXWeb not found, websocket engine will not run");
@@ -1498,7 +1498,7 @@ public class LXEngine extends LXComponent implements LXOscComponent, LXModulatio
   @Override
   public void dispose() {
     if (this.websocket != null) {
-      ((LXComponent) this.websocket).dispose();
+      this.websocket.dispose();
     }
     this.midi.disposeSurfaces();
 

@@ -42,6 +42,7 @@ public class LXPreferences implements LXSerializable, LXParameterListener {
 
   private static final String PREFERENCES_FILE_NAME = ".lxpreferences";
   private static final String DEFAULT_PROJECT_FILE = "default.lxp";
+  private static final int DEFAULT_WEB_PORT = 8080;
 
   private LX lx;
 
@@ -100,6 +101,21 @@ public class LXPreferences implements LXSerializable, LXParameterListener {
   public final BoundedParameter scrollSensitivity =
     new BoundedParameter("Scroll Sensitivity", 1, .1, 100)
     .setDescription("Scrolling sensitivity");
+
+  public final BooleanParameter webEnabled =
+    new BooleanParameter("Web Server Enabled", false)
+    .setMappable(false)
+    .setDescription("Whether the web server is enabled");
+
+  public final StringParameter webHost =
+    new StringParameter("Web Server Host", "0.0.0.0")
+    .setDescription("Hostname to which the web server is bound");
+
+  public final DiscreteParameter webPort =
+    new DiscreteParameter("Web Server Port", DEFAULT_WEB_PORT, 1, 65536)
+    .setDescription("TCP port on which the web server listens")
+    .setMappable(false)
+    .setUnits(LXParameter.Units.INTEGER);
 
   private String projectFileName = null;
   private String scheduleFileName = null;
@@ -364,6 +380,9 @@ public class LXPreferences implements LXSerializable, LXParameterListener {
     this.showCpuLoad.addListener(this);
     this.autoReloadPackages.addListener(this);
     this.scrollSensitivity.addListener(this);
+    this.webEnabled.addListener(this);
+    this.webHost.addListener(this);
+    this.webPort.addListener(this);
   }
 
   public void setLX(LX lx) {
@@ -447,6 +466,9 @@ public class LXPreferences implements LXSerializable, LXParameterListener {
   private static final String KEY_SHOW_CPU_LOAD = "showCpuLoad";
   private static final String KEY_AUTO_RELOAD_PACKAGES = "autoReloadPackages";
   private static final String KEY_SCROLL_SENSITIVITY = "scrollSensitivity";
+  private static final String KEY_WEB_ENABLED = "webEnabled";
+  private static final String KEY_WEB_HOST = "webHost";
+  private static final String KEY_WEB_PORT = "webPort";
   private static final String KEY_WINDOWS = "windows";
   private static final String KEY_REGISTRY = "registry";
 
@@ -477,6 +499,9 @@ public class LXPreferences implements LXSerializable, LXParameterListener {
     object.addProperty(KEY_SHOW_CPU_LOAD, this.showCpuLoad.isOn());
     object.addProperty(KEY_AUTO_RELOAD_PACKAGES, this.autoReloadPackages.isOn());
     object.addProperty(KEY_SCROLL_SENSITIVITY, this.scrollSensitivity.getValue());
+    object.addProperty(KEY_WEB_ENABLED, this.webEnabled.isOn());
+    object.addProperty(KEY_WEB_HOST, this.webHost.getString());
+    object.addProperty(KEY_WEB_PORT, this.webPort.getValuei());
 
     final JsonObject windows = new JsonObject();
     windows.add(Window.MAIN.key, LXSerializable.Utils.toObject(this.lx, this.windowSettingsMain));
@@ -501,6 +526,10 @@ public class LXPreferences implements LXSerializable, LXParameterListener {
     LXSerializable.Utils.loadInt(this.uiZoom, object, KEY_UI_ZOOM);
     LXSerializable.Utils.loadString(this.uiTheme, object, KEY_UI_THEME);
     LXSerializable.Utils.loadDouble(this.scrollSensitivity, object, KEY_SCROLL_SENSITIVITY);
+    // Host and port before enabled
+    LXSerializable.Utils.loadString(this.webHost, object, KEY_WEB_HOST);
+    LXSerializable.Utils.loadInt(this.webPort, object, KEY_WEB_PORT);
+    LXSerializable.Utils.loadBoolean(this.webEnabled, object, KEY_WEB_ENABLED);
     loadWindowSettings(object);
     if (object.has(KEY_PROJECT_FILE_NAME)) {
       this.projectFileName = object.get(KEY_PROJECT_FILE_NAME).getAsString();
