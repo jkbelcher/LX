@@ -24,6 +24,7 @@ import heronarts.lx.clip.LXClipEngine;
 import heronarts.lx.color.LXColor;
 import heronarts.lx.color.LXPalette;
 import heronarts.lx.dmx.LXDmxEngine;
+import heronarts.lx.gamepad.LXGamepadEngine;
 import heronarts.lx.midi.LXMidiEngine;
 import heronarts.lx.mixer.LXBus;
 import heronarts.lx.mixer.LXChannel;
@@ -87,6 +88,8 @@ public class LXEngine extends LXComponent implements LXOscComponent, LXModulatio
   public final LXMixerEngine mixer;
 
   public final LXMidiEngine midi;
+
+  public final LXGamepadEngine gamepad;
 
   public final LXAudioEngine audio;
 
@@ -438,6 +441,10 @@ public class LXEngine extends LXComponent implements LXOscComponent, LXModulatio
     // Midi engine
     addChild(KEY_MIDI, this.midi = new LXMidiEngine(lx));
     LX.initProfiler.log("Engine: Midi");
+
+    // Gamepad engine
+    addChild("gamepad", this.gamepad = new LXGamepadEngine(lx, lx.gamepadInput));
+    LX.initProfiler.log("Engine: Gamepad");
 
     // OSC engine
     addChild("osc", this.osc = new LXOscEngine(lx));
@@ -1120,6 +1127,9 @@ public class LXEngine extends LXComponent implements LXOscComponent, LXModulatio
       }
     }
 
+    // Apply gamepad inputs
+    this.gamepad.loop(deltaMs);
+
     // Run the project scheduler
     this.lx.scheduler.loop(deltaMs);
 
@@ -1492,6 +1502,7 @@ public class LXEngine extends LXComponent implements LXOscComponent, LXModulatio
     LX.dispose(this.mixer);
     LX.dispose(this.audio);
     LX.dispose(this.midi);
+    LX.dispose(this.gamepad);
     LX.dispose(this.osc);
     LX.dispose(this.dmx);
     LX.dispose(this.tempo);

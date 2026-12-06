@@ -23,6 +23,7 @@ import heronarts.lx.clipboard.LXClipboard;
 import heronarts.lx.color.LXColor;
 import heronarts.lx.command.LXCommandEngine;
 import heronarts.lx.effect.LXEffect;
+import heronarts.lx.gamepad.LXGamepadEngine;
 import heronarts.lx.mixer.LXChannel;
 import heronarts.lx.mixer.LXAbstractChannel;
 import heronarts.lx.model.LXModel;
@@ -412,6 +413,11 @@ public class LX {
    * The animation engine.
    */
   public final LXEngine engine;
+
+  /**
+   * Expose gamepad engine receiver to child classes
+   */
+  protected final LXGamepadEngine.Input gamepadInput = new LXGamepadEngine.Input();
 
   /**
    * Command engine, utilized by higher-level UIs to manage
