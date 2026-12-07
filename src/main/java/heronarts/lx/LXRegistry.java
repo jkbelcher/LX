@@ -177,6 +177,7 @@ public class LXRegistry implements LXSerializable {
     heronarts.lx.audio.SoundObject.class,
     heronarts.lx.dmx.DmxModulator.class,
     heronarts.lx.dmx.DmxColorModulator.class,
+    heronarts.lx.gamepad.GamepadModulator.class,
     heronarts.lx.modulator.BooleanLogic.class,
     heronarts.lx.modulator.ComparatorModulator.class,
     heronarts.lx.modulator.CycleModulator.class,

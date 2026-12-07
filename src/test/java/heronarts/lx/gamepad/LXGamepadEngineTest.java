@@ -21,6 +21,7 @@ package heronarts.lx.gamepad;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,8 +29,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,10 +42,23 @@ import org.junit.jupiter.api.io.TempDir;
 import com.google.gson.JsonObject;
 
 import heronarts.lx.LX;
+import heronarts.lx.LXComponent;
 import heronarts.lx.LXSerializable;
 import heronarts.lx.mixer.LXChannel;
+import heronarts.lx.modulation.LXCompoundModulation;
+import heronarts.lx.modulation.LXModulationEngine;
+import heronarts.lx.modulation.LXTriggerModulation;
 import heronarts.lx.modulator.LXModulator;
+import heronarts.lx.osc.LXOscComponent;
+import heronarts.lx.parameter.BooleanParameter;
+import heronarts.lx.parameter.BoundedParameter;
+import heronarts.lx.parameter.CompoundParameter;
+import heronarts.lx.parameter.LXListenableNormalizedParameter;
+import heronarts.lx.parameter.LXParameter;
+import heronarts.lx.parameter.LXParameterListener;
 import heronarts.lx.pattern.LXPattern;
+import heronarts.lx.snapshot.LXGlobalSnapshot;
+import heronarts.lx.snapshot.LXSnapshot;
 
 /**
  * Drives the gamepad engine with made-up input, one engine frame at a time.
@@ -83,11 +100,24 @@ public class LXGamepadEngineTest {
     public final GamepadSelector gamepad =
       new GamepadSelector("Gamepad");
 
+    // Targets for the mappings of the gamepad modulator
+    public final BooleanParameter toggle =
+      new BooleanParameter("Toggle", false);
+
+    public final CompoundParameter level =
+      new CompoundParameter("Level", 0.5);
+
+    public final CompoundParameter amount =
+      new CompoundParameter("Amount", 0);
+
     private final Reader reader = new Reader();
 
     public ReaderPattern(LX lx) {
       super(lx);
       addParameter("gamepad", this.gamepad);
+      addParameter("toggle", this.toggle);
+      addParameter("level", this.level);
+      addParameter("amount", this.amount);
     }
 
     @Override
@@ -167,6 +197,9 @@ public class LXGamepadEngineTest {
       engine.inputDisconnected(i);
     }
     pattern.gamepad.setValue(GamepadSelector.ANY);
+    pattern.toggle.reset();
+    pattern.level.reset();
+    pattern.amount.reset();
 
     // No deadzone unless a test sets one, so that the values it gives pass through unchanged
     engine.deadzone.setValue(0);
@@ -179,6 +212,44 @@ public class LXGamepadEngineTest {
     pattern.reader.reset();
     modulator.reader.reset();
     loopTask.reset();
+  }
+
+  @AfterEach
+  void removeGamepadModulators() {
+    for (LXModulationEngine modulation : new LXModulationEngine[] { lx.engine.modulation, pattern.modulation }) {
+      for (LXModulator added : new ArrayList<>(modulation.modulators)) {
+        if (added instanceof GamepadModulator) {
+          modulation.removeModulator(added);
+        }
+      }
+    }
+  }
+
+  private static GamepadModulator startGamepadModulator() {
+    return lx.engine.modulation.startModulator(new GamepadModulator());
+  }
+
+  /**
+   * Every parameter of the modulator that follows the gamepad
+   */
+  private static List<LXListenableNormalizedParameter> outputs(GamepadModulator gamepadModulator) {
+    final List<LXListenableNormalizedParameter> outputs = new ArrayList<>();
+    for (Gamepad.Axis axis : Gamepad.Axis.values()) {
+      outputs.add(gamepadModulator.getAxisParameter(axis));
+    }
+    for (Gamepad.Button button : Gamepad.Button.values()) {
+      outputs.add(gamepadModulator.getButtonParameter(button));
+    }
+    outputs.add(gamepadModulator.connected);
+    outputs.add(gamepadModulator.inUse);
+    return outputs;
+  }
+
+  private static void assertNeutral(GamepadModulator gamepadModulator) {
+    for (LXListenableNormalizedParameter output : outputs(gamepadModulator)) {
+      assertEquals(0, output.getValue(), EPSILON, output.getPath());
+    }
+    assertEquals("", gamepadModulator.deviceName.getString());
   }
 
   private static void assertIdleMs(double idleMs, Gamepad ... gamepads) {
@@ -794,6 +865,379 @@ public class LXGamepadEngineTest {
     // What a new project does, and a project saved without the gamepad engine
     LXSerializable.Utils.resetObject(lx, engine);
     assertEquals(0.1, engine.deadzone.getValue(), EPSILON);
+  }
+
+  @Test
+  void modulatorOutputsFollowTheGamepad() {
+    final GamepadModulator gamepadModulator = startGamepadModulator();
+    assertTrue(lx.registry.modulators.contains(GamepadModulator.class));
+    assertEquals("Gamepad", GamepadModulator.class.getAnnotation(LXModulator.Global.class).value());
+    assertEquals("Gamepad", GamepadModulator.class.getAnnotation(LXModulator.Device.class).value());
+    assertEquals("Gamepad", gamepadModulator.getLabel());
+    assertEquals(GamepadSelector.ANY, gamepadModulator.gamepad.getValuei());
+
+    // The modulator has no value of its own to map, its outputs are the sources
+    assertFalse(gamepadModulator.isMappingSource());
+    assertNull(gamepadModulator.getTriggerSource());
+    assertTrue(LXOscComponent.class.isAssignableFrom(GamepadModulator.class));
+
+    // One output for each axis and each button, at the path of the axis or button
+    for (Gamepad.Axis axis : Gamepad.Axis.values()) {
+      final BoundedParameter output = gamepadModulator.getAxisParameter(axis);
+      assertSame(output, gamepadModulator.getParameter(axis.path), axis.name());
+      assertEquals(axis.label, output.getLabel());
+      assertEquals(axis.isTrigger ? 0 : -1, output.range.min, EPSILON, axis.name());
+      assertEquals(1, output.range.max, EPSILON, axis.name());
+      assertEquals(axis.isTrigger ? LXParameter.Polarity.UNIPOLAR : LXParameter.Polarity.BIPOLAR, output.getPolarity(), axis.name());
+      assertTrue(gamepadModulator.isValidOscParameter(output), axis.name());
+    }
+    for (Gamepad.Button button : Gamepad.Button.values()) {
+      final BooleanParameter output = gamepadModulator.getButtonParameter(button);
+      assertSame(output, gamepadModulator.getParameter(button.path), button.name());
+      assertEquals(button.label, output.getLabel());
+      assertEquals(BooleanParameter.Mode.MOMENTARY, output.getMode(), button.name());
+      assertTrue(gamepadModulator.isValidOscParameter(output), button.name());
+    }
+    assertSame(gamepadModulator.connected, gamepadModulator.getParameter("connected"));
+    assertSame(gamepadModulator.inUse, gamepadModulator.getParameter("inUse"));
+    assertEquals(Gamepad.Axis.values().length + Gamepad.Button.values().length + 2, outputs(gamepadModulator).size());
+    assertNeutral(gamepadModulator);
+
+    // Nothing changes until the modulator runs
+    final float[] values = { 0.5f, -0.25f, -1, 0.75f, 0.2f, 1 };
+    engine.inputConnected(0, "Test Pad");
+    for (Gamepad.Axis axis : Gamepad.Axis.values()) {
+      engine.inputAxis(0, axis, values[axis.ordinal()]);
+    }
+    assertNeutral(gamepadModulator);
+    lx.engine.run();
+    for (Gamepad.Axis axis : Gamepad.Axis.values()) {
+      assertEquals(values[axis.ordinal()], gamepadModulator.getAxisParameter(axis).getValue(), EPSILON, axis.name());
+    }
+    assertEquals(0, gamepadModulator.getAxisParameter(Gamepad.Axis.RIGHT_X).getNormalized(), EPSILON);
+    assertEquals(0.375, gamepadModulator.getAxisParameter(Gamepad.Axis.LEFT_Y).getNormalized(), EPSILON);
+    assertTrue(gamepadModulator.connected.isOn());
+    assertEquals("Test Pad", gamepadModulator.deviceName.getString());
+
+    // A trigger is a button too: the right one is pulled far enough, the left one is not
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.RIGHT_TRIGGER).isOn());
+    assertFalse(gamepadModulator.getButtonParameter(Gamepad.Button.LEFT_TRIGGER).isOn());
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 0);
+    lx.engine.run();
+    assertFalse(gamepadModulator.getButtonParameter(Gamepad.Button.RIGHT_TRIGGER).isOn());
+
+    // Each button has its own output
+    for (Gamepad.Button button : Gamepad.Button.values()) {
+      if (!button.isTriggerButton) {
+        engine.inputButton(0, button, true);
+        lx.engine.run();
+        for (Gamepad.Button other : Gamepad.Button.values()) {
+          assertEquals(other == button, gamepadModulator.getButtonParameter(other).isOn(), button.name() + " " + other.name());
+        }
+        engine.inputButton(0, button, false);
+        lx.engine.run();
+        assertFalse(gamepadModulator.getButtonParameter(button).isOn(), button.name());
+      }
+    }
+
+    // Any is the default, so a second gamepad is followed as well
+    engine.inputConnected(1, "Second");
+    engine.inputButton(1, Gamepad.Button.Y, true);
+    lx.engine.run();
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.Y).isOn());
+    assertEquals(0.5, gamepadModulator.getAxisParameter(Gamepad.Axis.LEFT_X).getValue(), EPSILON);
+    assertEquals("Test Pad", gamepadModulator.deviceName.getString());
+
+    // With a slot selected, that gamepad and no other
+    gamepadModulator.gamepad.setValue(2);
+    engine.inputAxis(1, Gamepad.Axis.LEFT_X, -0.5f);
+    lx.engine.run();
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.Y).isOn());
+    assertEquals(-0.5, gamepadModulator.getAxisParameter(Gamepad.Axis.LEFT_X).getValue(), EPSILON);
+    assertEquals(0, gamepadModulator.getAxisParameter(Gamepad.Axis.RIGHT_Y).getValue(), EPSILON);
+    assertEquals("Second", gamepadModulator.deviceName.getString());
+    gamepadModulator.gamepad.setValue(3);
+    lx.engine.run();
+    assertNeutral(gamepadModulator);
+
+    // A gamepad that goes away while held leaves nothing behind
+    gamepadModulator.gamepad.setValue(2);
+    lx.engine.run();
+    assertTrue(gamepadModulator.connected.isOn());
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.Y).isOn());
+    engine.inputDisconnected(1);
+    lx.engine.run();
+    assertNeutral(gamepadModulator);
+  }
+
+  @Test
+  void modulatorOutputsAreMappingSources() throws Exception {
+    final GamepadModulator gamepadModulator = startGamepadModulator();
+    final BooleanParameter a = gamepadModulator.getButtonParameter(Gamepad.Button.A);
+    final int[] toggles = { 0 };
+    final LXParameterListener toggleListener = p -> {
+      ++toggles[0];
+    };
+    pattern.toggle.addListener(toggleListener);
+    lx.engine.modulation.addTrigger(new LXTriggerModulation(lx.engine.modulation, a, pattern.toggle));
+
+    // A press fires the mapping once, however long the button is held
+    engine.inputButton(0, Gamepad.Button.A, true);
+    lx.engine.run();
+    lx.engine.run();
+    assertTrue(pattern.toggle.isOn());
+    assertEquals(1, toggles[0]);
+    engine.inputButton(0, Gamepad.Button.A, false);
+    lx.engine.run();
+    assertFalse(a.isOn());
+    assertTrue(pattern.toggle.isOn());
+    assertEquals(1, toggles[0]);
+
+    // A tap that falls inside one frame fires it too: the output is on for that frame
+    engine.inputButton(0, Gamepad.Button.A, true);
+    engine.inputButton(0, Gamepad.Button.A, false);
+    lx.engine.run();
+    assertTrue(a.isOn());
+    assertFalse(pattern.toggle.isOn());
+    assertEquals(2, toggles[0]);
+    lx.engine.run();
+    assertFalse(a.isOn());
+    assertEquals(2, toggles[0]);
+
+    // Another button does not fire it
+    engine.inputButton(0, Gamepad.Button.B, true);
+    lx.engine.run();
+    assertEquals(2, toggles[0]);
+
+    // A stick is a bipolar source: it moves the target both ways from where it is set
+    final LXCompoundModulation stick = new LXCompoundModulation(lx.engine.modulation, gamepadModulator.getAxisParameter(Gamepad.Axis.LEFT_X), pattern.level);
+    stick.range.setValue(0.4);
+    lx.engine.modulation.addModulation(stick);
+    assertEquals(LXParameter.Polarity.BIPOLAR, stick.getPolarity());
+    assertEquals(0.5, pattern.level.getValue(), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 1);
+    lx.engine.run();
+    assertEquals(0.9, pattern.level.getValue(), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, -0.5f);
+    lx.engine.run();
+    assertEquals(0.3, pattern.level.getValue(), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 0);
+    lx.engine.run();
+    assertEquals(0.5, pattern.level.getValue(), EPSILON);
+
+    // A trigger is a unipolar source, and a button is a source that reads 0 or 1
+    final LXCompoundModulation trigger = new LXCompoundModulation(lx.engine.modulation, gamepadModulator.getAxisParameter(Gamepad.Axis.RIGHT_TRIGGER), pattern.amount);
+    trigger.range.setValue(0.5);
+    lx.engine.modulation.addModulation(trigger);
+    assertEquals(LXParameter.Polarity.UNIPOLAR, trigger.getPolarity());
+    final LXCompoundModulation button = new LXCompoundModulation(lx.engine.modulation, gamepadModulator.getButtonParameter(Gamepad.Button.X), pattern.amount);
+    button.range.setValue(0.25);
+    lx.engine.modulation.addModulation(button);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 0.5f);
+    lx.engine.run();
+    assertEquals(0.25, pattern.amount.getValue(), EPSILON);
+    engine.inputButton(0, Gamepad.Button.X, true);
+    lx.engine.run();
+    assertEquals(0.5, pattern.amount.getValue(), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 0);
+    engine.inputButton(0, Gamepad.Button.X, false);
+    lx.engine.run();
+    assertEquals(0, pattern.amount.getValue(), EPSILON);
+
+    // Removing the modulator takes its mappings with it
+    assertEquals(1, lx.engine.modulation.triggers.size());
+    assertEquals(3, lx.engine.modulation.modulations.size());
+    lx.engine.modulation.removeModulator(gamepadModulator);
+    assertEquals(0, lx.engine.modulation.triggers.size());
+    assertEquals(0, lx.engine.modulation.modulations.size());
+    pattern.toggle.removeListener(toggleListener);
+  }
+
+  @Test
+  void modulatorInUseFollowsTheTimeout() {
+    final GamepadModulator gamepadModulator = startGamepadModulator();
+    final BooleanParameter inUse = gamepadModulator.inUse;
+    lx.engine.setFixedDeltaMs(100);
+    assertEquals(10, gamepadModulator.timeoutSecs.getValue(), EPSILON);
+    gamepadModulator.timeoutSecs.setValue(0.5);
+
+    // Connected is not in use: nobody has touched it
+    engine.inputConnected(0, "Test Pad");
+    lx.engine.run();
+    assertTrue(gamepadModulator.connected.isOn());
+    assertFalse(inUse.isOn());
+
+    // On while a button is held, for longer than the timeout
+    engine.inputButton(0, Gamepad.Button.A, true);
+    for (int i = 0; i < 8; ++i) {
+      lx.engine.run();
+      assertTrue(inUse.isOn());
+    }
+
+    // Off once the gamepad has been left alone for the timeout
+    engine.inputButton(0, Gamepad.Button.A, false);
+    for (int i = 0; i < 4; ++i) {
+      lx.engine.run();
+      assertTrue(inUse.isOn(), "idle " + engine.any.getIdleMs());
+    }
+    lx.engine.run();
+    assertIdleMs(500, engine.any);
+    assertFalse(inUse.isOn());
+
+    // A longer timeout counts the time already passed
+    gamepadModulator.timeoutSecs.setValue(1);
+    for (int i = 0; i < 4; ++i) {
+      lx.engine.run();
+      assertTrue(inUse.isOn(), "idle " + engine.any.getIdleMs());
+    }
+    lx.engine.run();
+    assertIdleMs(1000, engine.any);
+    assertFalse(inUse.isOn());
+
+    // A tap inside one frame and a stick held over both count as a touch
+    engine.inputButton(0, Gamepad.Button.B, true);
+    engine.inputButton(0, Gamepad.Button.B, false);
+    lx.engine.run();
+    assertTrue(inUse.isOn());
+    for (int i = 0; i < 10; ++i) {
+      lx.engine.run();
+    }
+    assertFalse(inUse.isOn());
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_Y, -1);
+    for (int i = 0; i < 12; ++i) {
+      lx.engine.run();
+      assertTrue(inUse.isOn());
+    }
+
+    // It follows the selected gamepad, not any other
+    gamepadModulator.gamepad.setValue(2);
+    lx.engine.run();
+    assertFalse(inUse.isOn());
+    gamepadModulator.gamepad.setValue(GamepadSelector.ANY);
+    lx.engine.run();
+    assertTrue(inUse.isOn());
+
+    // A gamepad that goes away is not in use
+    engine.inputDisconnected(0);
+    lx.engine.run();
+    assertFalse(inUse.isOn());
+    assertFalse(gamepadModulator.connected.isOn());
+
+    // The timeout cannot be set to nothing
+    gamepadModulator.timeoutSecs.setValue(0);
+    assertEquals(0.1, gamepadModulator.timeoutSecs.getValue(), EPSILON);
+  }
+
+  @Test
+  void modulatorOutputsAreNotSavedOrAutomated() {
+    final GamepadModulator gamepadModulator = startGamepadModulator();
+    final List<LXListenableNormalizedParameter> outputs = outputs(gamepadModulator);
+    gamepadModulator.gamepad.setValue(3);
+    gamepadModulator.timeoutSecs.setValue(42);
+    engine.inputConnected(2, "Test Pad");
+    engine.inputButton(2, Gamepad.Button.A, true);
+    engine.inputAxis(2, Gamepad.Axis.LEFT_X, 0.5f);
+    engine.inputAxis(2, Gamepad.Axis.LEFT_TRIGGER, 1);
+    lx.engine.run();
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.A).isOn());
+    assertTrue(gamepadModulator.inUse.isOn());
+
+    // The project file has the two settings and no output
+    final JsonObject obj = new JsonObject();
+    gamepadModulator.save(lx, obj);
+    final JsonObject parameters = obj.getAsJsonObject(LXComponent.KEY_PARAMETERS);
+    assertEquals(3, parameters.get("gamepad").getAsInt());
+    assertEquals(42, parameters.get("timeoutSecs").getAsDouble(), EPSILON);
+    for (LXListenableNormalizedParameter output : outputs) {
+      assertFalse(parameters.has(output.getPath()), output.getPath());
+    }
+    assertFalse(obj.toString().contains("Test Pad"));
+
+    // A project file that does have them cannot set them
+    gamepadModulator.stop();
+    gamepadModulator.gamepad.setValue(GamepadSelector.ANY);
+    gamepadModulator.timeoutSecs.setValue(5);
+    for (LXListenableNormalizedParameter output : outputs) {
+      parameters.addProperty(output.getPath(), 1);
+    }
+    gamepadModulator.load(lx, obj);
+    assertEquals(3, gamepadModulator.gamepad.getValuei());
+    assertEquals(42, gamepadModulator.timeoutSecs.getValue(), EPSILON);
+    assertNeutral(gamepadModulator);
+
+    // A snapshot takes the two settings and no output
+    final LXGlobalSnapshot snapshot = lx.engine.snapshots.addSnapshot();
+    final List<LXParameter> captured = new ArrayList<>();
+    for (LXSnapshot.View view : snapshot.views) {
+      if (view instanceof LXSnapshot.ParameterView parameterView) {
+        captured.add(parameterView.parameter);
+      }
+    }
+    lx.engine.snapshots.removeSnapshot(snapshot);
+    assertTrue(captured.contains(gamepadModulator.gamepad));
+    assertTrue(captured.contains(gamepadModulator.timeoutSecs));
+    for (LXListenableNormalizedParameter output : outputs) {
+      assertFalse(captured.contains(output), output.getPath());
+    }
+
+    // Clip automation is offered the two settings and no output
+    assertTrue(gamepadModulator.isClipAutomationControl(gamepadModulator.gamepad));
+    assertTrue(gamepadModulator.isClipAutomationControl(gamepadModulator.timeoutSecs));
+    for (LXListenableNormalizedParameter output : outputs) {
+      assertFalse(gamepadModulator.isClipAutomationControl(output), output.getPath());
+    }
+  }
+
+  @Test
+  void modulatorStoppedGoesNeutral() throws Exception {
+    final GamepadModulator gamepadModulator = startGamepadModulator();
+    final LXCompoundModulation stick = new LXCompoundModulation(lx.engine.modulation, gamepadModulator.getAxisParameter(Gamepad.Axis.LEFT_Y), pattern.level);
+    stick.range.setValue(0.4);
+    lx.engine.modulation.addModulation(stick);
+    engine.inputConnected(0, "Test Pad");
+    engine.inputButton(0, Gamepad.Button.A, true);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_Y, 1);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 1);
+    lx.engine.run();
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.A).isOn());
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.RIGHT_TRIGGER).isOn());
+    assertTrue(gamepadModulator.connected.isOn());
+    assertTrue(gamepadModulator.inUse.isOn());
+    assertEquals(0.9, pattern.level.getValue(), EPSILON);
+
+    // At once, and for as long as it is stopped, whatever the gamepad does
+    gamepadModulator.stop();
+    assertNeutral(gamepadModulator);
+    assertEquals(0.5, pattern.level.getValue(), EPSILON);
+    engine.inputButton(0, Gamepad.Button.B, true);
+    lx.engine.run();
+    lx.engine.run();
+    assertNeutral(gamepadModulator);
+
+    // Started again it picks up what the gamepad holds
+    gamepadModulator.start();
+    lx.engine.run();
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.A).isOn());
+    assertTrue(gamepadModulator.getButtonParameter(Gamepad.Button.B).isOn());
+    assertEquals(1, gamepadModulator.getAxisParameter(Gamepad.Axis.RIGHT_TRIGGER).getValue(), EPSILON);
+    assertEquals("Test Pad", gamepadModulator.deviceName.getString());
+    assertEquals(0.9, pattern.level.getValue(), EPSILON);
+  }
+
+  @Test
+  void modulatorWorksInsideADevice() throws Exception {
+    final GamepadModulator gamepadModulator = pattern.modulation.startModulator(new GamepadModulator());
+    final LXCompoundModulation trigger = new LXCompoundModulation(pattern.modulation, gamepadModulator.getAxisParameter(Gamepad.Axis.LEFT_TRIGGER), pattern.amount);
+    trigger.range.setValue(0.5);
+    pattern.modulation.addModulation(trigger);
+    pattern.modulation.addTrigger(new LXTriggerModulation(pattern.modulation, gamepadModulator.getButtonParameter(Gamepad.Button.START), pattern.toggle));
+
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 1);
+    engine.inputButton(0, Gamepad.Button.START, true);
+    lx.engine.run();
+    assertEquals(0.5, pattern.amount.getValue(), EPSILON);
+    assertTrue(pattern.toggle.isOn());
+    assertTrue(gamepadModulator.connected.isOn());
   }
 
   @Test
