@@ -42,15 +42,25 @@ public class Gamepad {
     DPAD_UP("D-Pad Up", "dpadUp"),
     DPAD_RIGHT("D-Pad Right", "dpadRight"),
     DPAD_DOWN("D-Pad Down", "dpadDown"),
-    DPAD_LEFT("D-Pad Left", "dpadLeft");
+    DPAD_LEFT("D-Pad Left", "dpadLeft"),
+
+    // Virtual buttons for the two triggers
+    LEFT_TRIGGER("Left Trigger Button", "leftTriggerButton", true),
+    RIGHT_TRIGGER("Right Trigger Button", "rightTriggerButton", true);
 
     public final String label;
     public final String path;
+    public final boolean isTriggerButton;
     private final int mask;
 
     private Button(String label, String path) {
+      this(label, path, false);
+    }
+
+    private Button(String label, String path, boolean isTriggerButton) {
       this.label = label;
       this.path = path;
+      this.isTriggerButton = isTriggerButton;
       this.mask = 1 << ordinal();
     }
 
@@ -101,7 +111,10 @@ public class Gamepad {
   private int pendingPressed = 0;
   private int pendingReleased = 0;
 
+  private final float[] rawAxes = new float[Axis.values().length];
   private final float[] axes = new float[Axis.values().length];
+
+  private double idleMs = Double.POSITIVE_INFINITY;
 
   Gamepad(int index) {
     this.index = index;
@@ -130,7 +143,7 @@ public class Gamepad {
   }
 
   /**
-   * Position of a stick axis or trigger
+   * Position of a stick axis or trigger, 0 when inside the deadzone
    *
    * @param axis Axis
    * @return For a stick -1 to 1, right and up are positive. For a trigger 0 to 1.
@@ -140,7 +153,7 @@ public class Gamepad {
   }
 
   /**
-   * Position of a stick axis or trigger
+   * Position of a stick axis or trigger, 0 when inside the deadzone
    *
    * @param axis Axis
    * @return For a stick -1 to 1, right and up are positive. For a trigger 0 to 1.
@@ -182,6 +195,15 @@ public class Gamepad {
   }
 
   /**
+   * Time since the gamepad was last touched.
+   *
+   * @return Milliseconds, or infinite if not touched since it was connected
+   */
+  public double getIdleMs() {
+    return this.idleMs;
+  }
+
+  /**
    * Mark as connected. Returns true if the connection or the name changed.
    */
   boolean setConnected(String name) {
@@ -200,6 +222,8 @@ public class Gamepad {
     this.pendingReleased |= this.down;
     this.down = 0;
     Arrays.fill(this.axes, 0);
+    Arrays.fill(this.rawAxes, 0);
+    this.idleMs = Double.POSITIVE_INFINITY;
   }
 
   /**
@@ -230,14 +254,46 @@ public class Gamepad {
     return true;
   }
 
+  float getRawAxis(Axis axis) {
+    return this.rawAxes[axis.ordinal()];
+  }
+
   /**
-   * Apply pending button activity
+   * Set the axis value reported from the device. Returns true if it changed.
    */
-  void loop() {
+  boolean setRawAxis(Axis axis, float value) {
+    if (this.rawAxes[axis.ordinal()] == value) {
+      return false;
+    }
+    this.rawAxes[axis.ordinal()] = value;
+    return true;
+  }
+
+  private boolean isTouched() {
+    if ((this.down | this.pressed) != 0) {
+      return true;
+    }
+    for (float axis : this.axes) {
+      if (axis != 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Apply pending button activity and count idle time
+   */
+  void loop(double deltaMs) {
     this.pressed = this.pendingPressed;
     this.released = this.pendingReleased;
     this.pendingPressed = 0;
     this.pendingReleased = 0;
+    if (isTouched()) {
+      this.idleMs = 0;
+    } else {
+      this.idleMs += deltaMs;
+    }
   }
 
 }

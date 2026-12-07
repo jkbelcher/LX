@@ -22,9 +22,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import com.google.gson.JsonObject;
+
 import heronarts.lx.LX;
 import heronarts.lx.LXComponent;
 import heronarts.lx.LXLoopTask;
+import heronarts.lx.parameter.BoundedParameter;
+import heronarts.lx.parameter.LXParameter;
 import heronarts.lx.utils.LXUtils;
 
 /**
@@ -36,6 +40,10 @@ import heronarts.lx.utils.LXUtils;
 public class LXGamepadEngine extends LXComponent implements LXLoopTask {
 
   public static final int NUM_GAMEPADS = 16;
+
+  // A trigger is also a button: down above the first value, up again below the second
+  private static final float TRIGGER_BUTTON_DOWN = 0.25f;
+  private static final float TRIGGER_BUTTON_UP = 0.05f;
 
   /**
    * Passes gamepad input to the engine.
@@ -71,7 +79,7 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
      * A button was pressed or released
      *
      * @param index Slot index, starting from 0
-     * @param button Button
+     * @param button Button (not including the trigger virtual buttons)
      * @param down Whether the button is down
      */
     public void button(int index, Gamepad.Button button, boolean down) {
@@ -86,6 +94,7 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
      * @param index Slot index, starting from 0
      * @param axis Axis
      * @param value For a stick -1 to 1, right and up are positive. For a trigger 0 to 1.
+     *        The engine applies the deadzone.
      */
     public void axis(int index, Gamepad.Axis axis, float value) {
       if (this.engine != null) {
@@ -94,11 +103,16 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     }
   }
 
+  public final BoundedParameter deadzone =
+    new BoundedParameter("Deadzone", 0.1, 0, 0.5)
+    .setDescription("Deflection below which a gamepad stick or trigger reads as 0");
+
   /**
    * All the connected gamepads merged into one. A button is down if it is down
    * on any gamepad, a trigger has the largest value of any gamepad, and each
    * stick follows the gamepad that deflects it furthest. Its name is that of
-   * the first connected gamepad.
+   * the first connected gamepad, and its idle time counts from the last touch
+   * of any gamepad.
    */
   public final Gamepad any = new Gamepad(Gamepad.ANY_INDEX);
 
@@ -115,6 +129,7 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     for (int i = 0; i < NUM_GAMEPADS; ++i) {
       this.mutableGamepads.add(new Gamepad(i));
     }
+    addParameter("deadzone", this.deadzone);
   }
 
   /**
@@ -128,6 +143,19 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
       throw new IllegalArgumentException("Gamepad index must be from 0 to " + (NUM_GAMEPADS - 1) + ": " + index);
     }
     return this.gamepads.get(index);
+  }
+
+  @Override
+  public void onParameterChanged(LXParameter p) {
+    super.onParameterChanged(p);
+    if (p == this.deadzone) {
+      for (Gamepad gamepad : this.gamepads) {
+        updateStick(gamepad, Gamepad.Axis.LEFT_X, Gamepad.Axis.LEFT_Y);
+        updateStick(gamepad, Gamepad.Axis.RIGHT_X, Gamepad.Axis.RIGHT_Y);
+        updateTrigger(gamepad, Gamepad.Axis.LEFT_TRIGGER, Gamepad.Button.LEFT_TRIGGER);
+        updateTrigger(gamepad, Gamepad.Axis.RIGHT_TRIGGER, Gamepad.Button.RIGHT_TRIGGER);
+      }
+    }
   }
 
   /**
@@ -152,11 +180,11 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
   }
 
   /**
-   * Input: a button was pressed or released
+   * Input: a button was pressed or released. Not including trigger virtual buttons.
    */
   void inputButton(int index, Gamepad.Button button, boolean down) {
     final Gamepad gamepad = getInputGamepad(index);
-    if ((gamepad != null) && (button != null)) {
+    if ((gamepad != null) && (button != null) && !button.isTriggerButton) {
       connect(gamepad);
       if (gamepad.setButton(button, down)) {
         updateAnyButton(button);
@@ -171,8 +199,8 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     final Gamepad gamepad = getInputGamepad(index);
     if ((gamepad != null) && (axis != null) && !Float.isNaN(value)) {
       connect(gamepad);
-      if (gamepad.setAxis(axis, LXUtils.constrainf(value, axis.isTrigger ? 0 : -1, 1))) {
-        updateAnyAxis(axis);
+      if (gamepad.setRawAxis(axis, LXUtils.constrainf(value, axis.isTrigger ? 0 : -1, 1))) {
+        updateAxis(gamepad, axis);
       }
     }
   }
@@ -191,6 +219,56 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     if (!gamepad.isConnected()) {
       gamepad.setConnected(null);
       updateAny();
+    }
+  }
+
+  /**
+   * Applies the deadzone to the raw value of an axis
+   */
+  private void updateAxis(Gamepad gamepad, Gamepad.Axis axis) {
+    switch (axis) {
+    case LEFT_X, LEFT_Y -> updateStick(gamepad, Gamepad.Axis.LEFT_X, Gamepad.Axis.LEFT_Y);
+    case RIGHT_X, RIGHT_Y -> updateStick(gamepad, Gamepad.Axis.RIGHT_X, Gamepad.Axis.RIGHT_Y);
+    case LEFT_TRIGGER -> updateTrigger(gamepad, Gamepad.Axis.LEFT_TRIGGER, Gamepad.Button.LEFT_TRIGGER);
+    case RIGHT_TRIGGER -> updateTrigger(gamepad, Gamepad.Axis.RIGHT_TRIGGER, Gamepad.Button.RIGHT_TRIGGER);
+    }
+  }
+
+  /**
+   * The deadzone of a stick is a circle, and the rest of its travel is rescaled to start from 0
+   */
+  private void updateStick(Gamepad gamepad, Gamepad.Axis x, Gamepad.Axis y) {
+    final float deadzone = this.deadzone.getValuef();
+    final float rawX = gamepad.getRawAxis(x);
+    final float rawY = gamepad.getRawAxis(y);
+    final float deflection = LXUtils.distf(0, 0, rawX, rawY);
+    float stickX = 0;
+    float stickY = 0;
+    if (deflection > deadzone) {
+      final float scale = (deflection - deadzone) / ((1 - deadzone) * deflection);
+      stickX = LXUtils.constrainf(rawX * scale, -1, 1);
+      stickY = LXUtils.constrainf(rawY * scale, -1, 1);
+    }
+    final boolean changedX = gamepad.setAxis(x, stickX);
+    final boolean changedY = gamepad.setAxis(y, stickY);
+    if (changedX || changedY) {
+      updateAnyStick(x, y);
+    }
+  }
+
+  /**
+   * Applies the deadzone to a trigger, and checks for virtual button change
+   */
+  private void updateTrigger(Gamepad gamepad, Gamepad.Axis trigger, Gamepad.Button button) {
+    final float deadzone = this.deadzone.getValuef();
+    final float raw = gamepad.getRawAxis(trigger);
+    final float value = (raw > deadzone) ? (raw - deadzone) / (1 - deadzone) : 0;
+    if (gamepad.setAxis(trigger, value)) {
+      updateAnyTrigger(trigger);
+      final boolean down = gamepad.isDown(button) ? (value >= TRIGGER_BUTTON_UP) : (value > TRIGGER_BUTTON_DOWN);
+      if (gamepad.setButton(button, down)) {
+        updateAnyButton(button);
+      }
     }
   }
 
@@ -222,20 +300,6 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
       down |= gamepad.isDown(button);
     }
     this.any.setButton(button, down);
-  }
-
-  private void updateAnyAxis(Gamepad.Axis axis) {
-    switch (axis) {
-    case LEFT_X, LEFT_Y -> {
-      updateAnyStick(Gamepad.Axis.LEFT_X, Gamepad.Axis.LEFT_Y);
-    }
-    case RIGHT_X, RIGHT_Y -> {
-      updateAnyStick(Gamepad.Axis.RIGHT_X, Gamepad.Axis.RIGHT_Y);
-    }
-    case LEFT_TRIGGER, RIGHT_TRIGGER -> {
-      updateAnyTrigger(axis);
-    }
-    }
   }
 
   /**
@@ -274,9 +338,17 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
   @Override
   public void loop(double deltaMs) {
     for (Gamepad gamepad : this.gamepads) {
-      gamepad.loop();
+      gamepad.loop(deltaMs);
     }
-    this.any.loop();
+    this.any.loop(deltaMs);
+  }
+
+  @Override
+  public void load(LX lx, JsonObject obj) {
+    super.load(lx, obj);
+    if (obj.has(LXComponent.KEY_RESET)) {
+      this.deadzone.reset();
+    }
   }
 
 }

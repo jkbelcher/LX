@@ -35,7 +35,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.google.gson.JsonObject;
+
 import heronarts.lx.LX;
+import heronarts.lx.LXSerializable;
 import heronarts.lx.mixer.LXChannel;
 import heronarts.lx.modulator.LXModulator;
 import heronarts.lx.pattern.LXPattern;
@@ -165,12 +168,23 @@ public class LXGamepadEngineTest {
     }
     pattern.gamepad.setValue(GamepadSelector.ANY);
 
+    // No deadzone unless a test sets one, so that the values it gives pass through unchanged
+    engine.deadzone.setValue(0);
+    lx.engine.setFixedDeltaMs(0);
+    lx.engine.speed.reset();
+
     // One frame reports the releases of the disconnect, the next is clean
     lx.engine.run();
     lx.engine.run();
     pattern.reader.reset();
     modulator.reader.reset();
     loopTask.reset();
+  }
+
+  private static void assertIdleMs(double idleMs, Gamepad ... gamepads) {
+    for (Gamepad gamepad : gamepads) {
+      assertEquals(idleMs, gamepad.getIdleMs(), EPSILON, "idle time of gamepad " + gamepad.getIndex());
+    }
   }
 
   private static void assertReaders(int frames, int pressed, int released) {
@@ -477,6 +491,309 @@ public class LXGamepadEngineTest {
     assertThrows(IllegalStateException.class, () -> {
       new GamepadSelector("Loose").getGamepad();
     });
+  }
+
+  @Test
+  void deadzoneShapesSticksAndTriggers() {
+    final Gamepad gamepad = engine.getGamepad(0);
+    engine.deadzone.reset();
+    assertEquals(0.1, engine.deadzone.getValue(), EPSILON);
+    engine.deadzone.setValue(0.2);
+
+    // Inside the deadzone a stick reads 0
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 0.19f);
+    assertEquals(0f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    assertEquals(0f, engine.any.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+
+    // Outside it the rest of the travel starts from 0 and still ends at 1
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 0.6f);
+    assertEquals(0.5f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    assertEquals(0.5, gamepad.getAxis(Gamepad.Axis.LEFT_X), EPSILON);
+    assertEquals(0.5f, engine.any.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, -0.6f);
+    assertEquals(-0.5f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 1);
+    assertEquals(1f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, -1);
+    assertEquals(-1f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+
+    // The deadzone is a circle: two axes that are each inside 0.2 are outside it together
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 0.15f);
+    assertEquals(0f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_Y, -0.15f);
+    final float corner = (float) ((Math.hypot(0.15, 0.15) - 0.2) / 0.8 / Math.sqrt(2));
+    assertTrue(corner > 0.01f);
+    assertEquals(corner, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    assertEquals(-corner, gamepad.getAxisf(Gamepad.Axis.LEFT_Y), EPSILON);
+
+    // The direction of the stick is kept
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 0.3f);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_Y, 0.4f);
+    assertEquals(0.225f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    assertEquals(0.3f, gamepad.getAxisf(Gamepad.Axis.LEFT_Y), EPSILON);
+    assertEquals(0.225f, engine.any.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    assertEquals(0.3f, engine.any.getAxisf(Gamepad.Axis.LEFT_Y), EPSILON);
+
+    // The corner of a stick with a square range does not go past 1
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, -1);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_Y, 1);
+    assertEquals(-1f, gamepad.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+    assertEquals(1f, gamepad.getAxisf(Gamepad.Axis.LEFT_Y), EPSILON);
+
+    // Each stick has its own deadzone
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_X, 0.19f);
+    assertEquals(0f, gamepad.getAxisf(Gamepad.Axis.RIGHT_X), EPSILON);
+    assertEquals(0f, gamepad.getAxisf(Gamepad.Axis.RIGHT_Y), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_Y, 0.6f);
+    assertTrue(gamepad.getAxisf(Gamepad.Axis.RIGHT_X) > 0.1f);
+    assertTrue(gamepad.getAxisf(Gamepad.Axis.RIGHT_Y) > 0.4f);
+
+    // A trigger has the same deadzone
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.2f);
+    assertEquals(0f, gamepad.getAxisf(Gamepad.Axis.LEFT_TRIGGER), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.6f);
+    assertEquals(0.5f, gamepad.getAxisf(Gamepad.Axis.LEFT_TRIGGER), EPSILON);
+    assertEquals(0.5f, engine.any.getAxisf(Gamepad.Axis.LEFT_TRIGGER), EPSILON);
+    assertEquals(0f, gamepad.getAxisf(Gamepad.Axis.RIGHT_TRIGGER), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 1);
+    assertEquals(1f, gamepad.getAxisf(Gamepad.Axis.LEFT_TRIGGER), EPSILON);
+
+    // The deadzone stops at half the travel
+    engine.deadzone.setValue(5);
+    assertEquals(0.5, engine.deadzone.getValue(), EPSILON);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.75f);
+    assertEquals(0.5f, gamepad.getAxisf(Gamepad.Axis.LEFT_TRIGGER), EPSILON);
+  }
+
+  @Test
+  void deadzoneChangeAppliesToTheInputAlreadyGiven() {
+    final Gamepad gamepad = engine.getGamepad(0);
+    final Gamepad[] both = { gamepad, engine.any };
+    engine.inputAxis(0, Gamepad.Axis.LEFT_X, 0.3f);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 0.3f);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertEquals(0.3f, read.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+      assertEquals(0.3f, read.getAxisf(Gamepad.Axis.RIGHT_TRIGGER), EPSILON);
+      assertTrue(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+      assertTrue(read.wasPressed(Gamepad.Button.RIGHT_TRIGGER));
+    }
+
+    // The trigger button stays down: 0.125 is under where it goes down and over where it comes up
+    engine.deadzone.setValue(0.2);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertEquals(0.125f, read.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+      assertEquals(0.125f, read.getAxisf(Gamepad.Axis.RIGHT_TRIGGER), EPSILON);
+      assertTrue(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+      assertFalse(read.wasReleased(Gamepad.Button.RIGHT_TRIGGER));
+    }
+
+    engine.deadzone.setValue(0.4);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertEquals(0f, read.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+      assertEquals(0f, read.getAxisf(Gamepad.Axis.RIGHT_TRIGGER), EPSILON);
+      assertFalse(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+      assertTrue(read.wasReleased(Gamepad.Button.RIGHT_TRIGGER));
+    }
+
+    // What the device gave is not lost
+    engine.deadzone.setValue(0);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertEquals(0.3f, read.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+      assertEquals(0.3f, read.getAxisf(Gamepad.Axis.RIGHT_TRIGGER), EPSILON);
+      assertTrue(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+      assertTrue(read.wasPressed(Gamepad.Button.RIGHT_TRIGGER));
+    }
+
+    // A gamepad that went away leaves no input behind for the next one in its slot
+    engine.inputDisconnected(0);
+    engine.inputConnected(0, "Next Pad");
+    engine.deadzone.setValue(0.1);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_Y, 0.55f);
+    for (Gamepad read : both) {
+      assertEquals(0f, read.getAxisf(Gamepad.Axis.LEFT_X), EPSILON);
+      assertEquals(0.5f, read.getAxisf(Gamepad.Axis.LEFT_Y), EPSILON);
+      assertEquals(0f, read.getAxisf(Gamepad.Axis.RIGHT_TRIGGER), EPSILON);
+      assertFalse(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+    }
+  }
+
+  @Test
+  void triggerIsAlsoAButton() {
+    final Gamepad gamepad = engine.getGamepad(0);
+    final Gamepad[] both = { gamepad, engine.any };
+    final Gamepad.Button button = Gamepad.Button.LEFT_TRIGGER;
+
+    // The two trigger buttons are marked, and no other button is
+    for (Gamepad.Button other : Gamepad.Button.values()) {
+      assertEquals((other == Gamepad.Button.LEFT_TRIGGER) || (other == Gamepad.Button.RIGHT_TRIGGER), other.isTriggerButton, other.name());
+    }
+
+    // Down above 0.25
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.25f);
+    assertFalse(gamepad.isDown(button));
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.26f);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertTrue(read.isDown(button));
+      assertTrue(read.wasPressed(button));
+      assertFalse(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+    }
+
+    // Up below 0.05, and not before
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.1f);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.05f);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertTrue(read.isDown(button));
+      assertFalse(read.wasPressed(button));
+      assertFalse(read.wasReleased(button));
+    }
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.04f);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertFalse(read.isDown(button));
+      assertTrue(read.wasReleased(button));
+    }
+
+    // Not down again until above 0.25
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.2f);
+    lx.engine.run();
+    assertFalse(gamepad.isDown(button));
+    assertFalse(gamepad.wasPressed(button));
+
+    // Any has the button down while a gamepad has it down, whatever its own trigger reads
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.5f);
+    engine.inputAxis(1, Gamepad.Axis.LEFT_TRIGGER, 0.2f);
+    assertTrue(engine.any.isDown(button));
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0);
+    assertEquals(0.2f, engine.any.getAxisf(Gamepad.Axis.LEFT_TRIGGER), EPSILON);
+    assertFalse(engine.any.isDown(button));
+
+    // A trigger button is not input
+    engine.inputButton(0, button, true);
+    input.button(0, Gamepad.Button.RIGHT_TRIGGER, true);
+    for (Gamepad read : both) {
+      assertFalse(read.isDown(button));
+      assertFalse(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+    }
+
+    // A gamepad that goes away with a trigger pulled lets go of the button
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 1);
+    lx.engine.run();
+    assertTrue(gamepad.isDown(Gamepad.Button.RIGHT_TRIGGER));
+    engine.inputDisconnected(0);
+    lx.engine.run();
+    for (Gamepad read : both) {
+      assertFalse(read.isDown(Gamepad.Button.RIGHT_TRIGGER));
+      assertTrue(read.wasReleased(Gamepad.Button.RIGHT_TRIGGER));
+    }
+
+    // With a deadzone the button follows the value after the deadzone: 0.39 reads 0.2375 and 0.41 reads 0.2625
+    engine.deadzone.setValue(0.2);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 0.39f);
+    assertFalse(gamepad.isDown(Gamepad.Button.RIGHT_TRIGGER));
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_TRIGGER, 0.41f);
+    assertTrue(gamepad.isDown(Gamepad.Button.RIGHT_TRIGGER));
+  }
+
+  @Test
+  void idleTimeCountsFromTheLastTouch() {
+    final Gamepad gamepad = engine.getGamepad(0);
+    final Gamepad second = engine.getGamepad(1);
+    lx.engine.setFixedDeltaMs(100);
+
+    // Not connected, and connected but not touched
+    assertIdleMs(Double.POSITIVE_INFINITY, gamepad, engine.any);
+    engine.inputConnected(0, "Test Pad");
+    lx.engine.run();
+    assertIdleMs(Double.POSITIVE_INFINITY, gamepad, engine.any);
+
+    // A held button
+    engine.inputButton(0, Gamepad.Button.A, true);
+    lx.engine.run();
+    lx.engine.run();
+    assertIdleMs(0, gamepad, engine.any);
+
+    // Let go, the frames count at their real length, whatever the speed of the engine
+    engine.inputButton(0, Gamepad.Button.A, false);
+    lx.engine.speed.setValue(0.5);
+    lx.engine.run();
+    assertIdleMs(100, gamepad, engine.any);
+    lx.engine.run();
+    lx.engine.run();
+    assertIdleMs(300, gamepad, engine.any);
+
+    // A tap that falls inside one frame
+    engine.inputButton(0, Gamepad.Button.B, true);
+    engine.inputButton(0, Gamepad.Button.B, false);
+    lx.engine.run();
+    assertIdleMs(0, gamepad, engine.any);
+    lx.engine.run();
+    assertIdleMs(100, gamepad, engine.any);
+
+    // A stick outside the deadzone, for as long as it stays there
+    engine.deadzone.setValue(0.2);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_X, 0.5f);
+    lx.engine.run();
+    lx.engine.run();
+    assertIdleMs(0, gamepad, engine.any);
+    engine.inputAxis(0, Gamepad.Axis.RIGHT_X, 0.1f);
+    lx.engine.run();
+    lx.engine.run();
+    assertIdleMs(200, gamepad, engine.any);
+
+    // A trigger outside the deadzone, also when it is not pulled far enough to be a button
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.15f);
+    lx.engine.run();
+    assertIdleMs(300, gamepad, engine.any);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0.3f);
+    lx.engine.run();
+    assertFalse(gamepad.isDown(Gamepad.Button.LEFT_TRIGGER));
+    assertIdleMs(0, gamepad, engine.any);
+    engine.inputAxis(0, Gamepad.Axis.LEFT_TRIGGER, 0);
+    lx.engine.run();
+    assertIdleMs(100, gamepad, engine.any);
+
+    // Any counts from the last touch of any gamepad
+    engine.inputConnected(1, "Second");
+    lx.engine.run();
+    assertIdleMs(200, gamepad, engine.any);
+    assertIdleMs(Double.POSITIVE_INFINITY, second);
+    engine.inputButton(1, Gamepad.Button.A, true);
+    lx.engine.run();
+    assertIdleMs(300, gamepad);
+    assertIdleMs(0, second, engine.any);
+    engine.inputButton(1, Gamepad.Button.A, false);
+    lx.engine.run();
+    assertIdleMs(400, gamepad);
+    assertIdleMs(100, second, engine.any);
+
+    // A gamepad that goes away reads as never touched
+    engine.inputDisconnected(0);
+    assertIdleMs(Double.POSITIVE_INFINITY, gamepad);
+    lx.engine.run();
+    assertIdleMs(Double.POSITIVE_INFINITY, gamepad);
+    assertIdleMs(200, second, engine.any);
+    engine.inputDisconnected(1);
+    assertIdleMs(Double.POSITIVE_INFINITY, gamepad, second, engine.any);
+  }
+
+  @Test
+  void deadzoneIsSavedAndReset() {
+    engine.deadzone.setValue(0.3);
+    final JsonObject obj = new JsonObject();
+    engine.save(lx, obj);
+    engine.deadzone.setValue(0.05);
+    engine.load(lx, obj);
+    assertEquals(0.3, engine.deadzone.getValue(), EPSILON);
+
+    // What a new project does, and a project saved without the gamepad engine
+    LXSerializable.Utils.resetObject(lx, engine);
+    assertEquals(0.1, engine.deadzone.getValue(), EPSILON);
   }
 
   @Test
