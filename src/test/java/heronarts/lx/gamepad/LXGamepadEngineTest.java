@@ -876,8 +876,8 @@ public class LXGamepadEngineTest {
     assertEquals("Gamepad", gamepadModulator.getLabel());
     assertEquals(GamepadSelector.ANY, gamepadModulator.gamepad.getValuei());
 
-    // The modulator has no value of its own to map, its outputs are the sources
-    assertFalse(gamepadModulator.isMappingSource());
+    // No value of its own: the map arrow adds a mapping from any source
+    assertTrue(gamepadModulator.isMappingSource());
     assertNull(gamepadModulator.getTriggerSource());
     assertTrue(LXOscComponent.class.isAssignableFrom(GamepadModulator.class));
 

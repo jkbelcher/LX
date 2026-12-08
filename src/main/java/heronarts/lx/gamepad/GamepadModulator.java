@@ -91,7 +91,6 @@ public class GamepadModulator extends LXModulator implements LXOscComponent, LXT
     }
     addOutput("connected", this.connected);
     addOutput("inUse", this.inUse);
-    setMappingSource(false);
   }
 
   private <T extends LXListenableNormalizedParameter> T addOutput(String path, T output) {
