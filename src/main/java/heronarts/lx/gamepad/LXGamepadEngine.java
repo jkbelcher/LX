@@ -32,10 +32,8 @@ import heronarts.lx.parameter.LXParameter;
 import heronarts.lx.utils.LXUtils;
 
 /**
- * Holds the state of the gamepads. LX has no gamepad hardware access of its
- * own: the application feeds this engine through its {@link Input}, and
- * patterns, effects, modulators and plugins read the gamepads from it.
- * Everything here is for the engine thread.
+ * Holds the state of the gamepads, fed by the application through {@link Input}.
+ * All access must be on the engine thread.
  */
 public class LXGamepadEngine extends LXComponent implements LXLoopTask {
 
@@ -206,14 +204,14 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
   }
 
   /**
-   * Returns the slot that input is for, null if there is no such slot
+   * Retrieve the gamepad at a given index
    */
   private Gamepad getInputGamepad(int index) {
     return ((index >= 0) && (index < NUM_GAMEPADS)) ? this.gamepads.get(index) : null;
   }
 
   /**
-   * Input for a slot that is not connected connects it, with no name
+   * Mark a slot as connected if not already done
    */
   private void connect(Gamepad gamepad) {
     if (!gamepad.isConnected()) {
@@ -272,6 +270,9 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     }
   }
 
+  /**
+   * Update the control values on the "Any" slot
+   */
   private void updateAny() {
     Gamepad first = null;
     for (Gamepad gamepad : this.gamepads) {
@@ -294,6 +295,9 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     updateAnyTrigger(Gamepad.Axis.RIGHT_TRIGGER);
   }
 
+  /**
+   * Update a particular button on the "Any" slot
+   */
   private void updateAnyButton(Gamepad.Button button) {
     boolean down = false;
     for (Gamepad gamepad : this.gamepads) {
@@ -303,7 +307,7 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
   }
 
   /**
-   * Both axes come from the same gamepad, so that the direction is one a person chose
+   * For a given X/Y axis pair, find the greatest deflection across all gamepads for the "Any" slot
    */
   private void updateAnyStick(Gamepad.Axis x, Gamepad.Axis y) {
     float stickX = 0;
@@ -323,6 +327,9 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     this.any.setAxis(y, stickY);
   }
 
+  /**
+   * Update a particular trigger on the "Any" slot
+   */
   private void updateAnyTrigger(Gamepad.Axis trigger) {
     float value = 0;
     for (Gamepad gamepad : this.gamepads) {
@@ -331,10 +338,6 @@ public class LXGamepadEngine extends LXComponent implements LXLoopTask {
     this.any.setAxis(trigger, value);
   }
 
-  /**
-   * Invoked by the engine once per frame, before anything that reads the
-   * gamepads runs. Not for use by anything else.
-   */
   @Override
   public void loop(double deltaMs) {
     for (Gamepad gamepad : this.gamepads) {

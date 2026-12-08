@@ -22,8 +22,8 @@ import java.util.Arrays;
 
 /**
  * The state of one gamepad, kept by the {@link LXGamepadEngine}. A gamepad
- * object stands for a slot and exists whether or not a device is connected.
- * While nothing is connected every button is up and every axis is 0.
+ * object represents one slot and persists across device connections.
+ * While nothing is connected every button is released and every axis is 0.
  */
 public class Gamepad {
 

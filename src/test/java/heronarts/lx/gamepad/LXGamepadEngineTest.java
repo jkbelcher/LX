@@ -547,7 +547,7 @@ public class LXGamepadEngineTest {
     assertEquals("16", selector.getOption());
     assertSame(engine.getGamepad(LXGamepadEngine.NUM_GAMEPADS - 1), selector.getGamepad());
 
-    // The pattern reads the slot it selected and no other
+    // The pattern reads only the slot it selected
     selector.setValue(2);
     engine.inputButton(0, Gamepad.Button.A, true);
     lx.engine.run();
@@ -650,7 +650,7 @@ public class LXGamepadEngineTest {
       assertTrue(read.wasPressed(Gamepad.Button.RIGHT_TRIGGER));
     }
 
-    // The trigger button stays down: 0.125 is under where it goes down and over where it comes up
+    // The trigger button stays down: 0.125 is between the up and down thresholds
     engine.deadzone.setValue(0.2);
     lx.engine.run();
     for (Gamepad read : both) {
@@ -669,7 +669,7 @@ public class LXGamepadEngineTest {
       assertTrue(read.wasReleased(Gamepad.Button.RIGHT_TRIGGER));
     }
 
-    // What the device gave is not lost
+    // Raw values are kept when the deadzone changes
     engine.deadzone.setValue(0);
     lx.engine.run();
     for (Gamepad read : both) {
@@ -698,7 +698,7 @@ public class LXGamepadEngineTest {
     final Gamepad[] both = { gamepad, engine.any };
     final Gamepad.Button button = Gamepad.Button.LEFT_TRIGGER;
 
-    // The two trigger buttons are marked, and no other button is
+    // Only the two trigger buttons are marked
     for (Gamepad.Button other : Gamepad.Button.values()) {
       assertEquals((other == Gamepad.Button.LEFT_TRIGGER) || (other == Gamepad.Button.RIGHT_TRIGGER), other.isTriggerButton, other.name());
     }
@@ -862,7 +862,7 @@ public class LXGamepadEngineTest {
     engine.load(lx, obj);
     assertEquals(0.3, engine.deadzone.getValue(), EPSILON);
 
-    // What a new project does, and a project saved without the gamepad engine
+    // Reset, as on a new project or a project saved without the gamepad engine
     LXSerializable.Utils.resetObject(lx, engine);
     assertEquals(0.1, engine.deadzone.getValue(), EPSILON);
   }
@@ -948,7 +948,7 @@ public class LXGamepadEngineTest {
     assertEquals(0.5, gamepadModulator.getAxisParameter(Gamepad.Axis.LEFT_X).getValue(), EPSILON);
     assertEquals("Test Pad", gamepadModulator.deviceName.getString());
 
-    // With a slot selected, that gamepad and no other
+    // With a slot selected, only that gamepad
     gamepadModulator.gamepad.setValue(2);
     engine.inputAxis(1, Gamepad.Axis.LEFT_X, -0.5f);
     lx.engine.run();
@@ -1205,7 +1205,7 @@ public class LXGamepadEngineTest {
     assertTrue(gamepadModulator.inUse.isOn());
     assertEquals(0.9, pattern.level.getValue(), EPSILON);
 
-    // At once, and for as long as it is stopped, whatever the gamepad does
+    // Outputs are neutral on stop and stay neutral while stopped
     gamepadModulator.stop();
     assertNeutral(gamepadModulator);
     assertEquals(0.5, pattern.level.getValue(), EPSILON);
